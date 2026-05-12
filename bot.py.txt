@@ -1,0 +1,159 @@
+import os
+import requests
+from telegram import Update
+from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
+
+TOKEN = os.getenv("8661162229:AAFw_pB786lJL8qFje_6LNmC0LEARWqOuO0")
+API_KEY = os.getenv("ab475fed628db76f2097efaf9762d63f")
+
+headers = {"x-apisports-key": API_KEY}
+
+# 🔍 جلب الفريق بأي اسم (عالمي)
+def search_team(name):
+    url = f"https://v3.football.api-sports.io/teams?search={name}"
+    res = requests.get(url, headers=headers).json()
+
+    if res["response"]:
+        return res["response"][0]["team"]["name"], res["response"][0]["team"]["id"]
+    return None, None
+
+
+# 📊 آخر مباريات الفريق
+def last_matches(team_id):
+    url = f"https://v3.football.api-sports.io/fixtures?team={team_id}&last=5"
+    return requests.get(url, headers=headers).json()
+
+
+# 🧠 تحليل قوة الفريق
+def rating(data):
+    wins = 0
+    goals = 0
+    conceded = 0
+
+    for m in data["response"]:
+        home = m["teams"]["home"]
+        away = m["teams"]["away"]
+
+        if home["winner"] or away["winner"]:
+            wins += 1
+
+        goals += m["goals"]["home"] + m["goals"]["away"]
+        conceded += 1
+
+    score = (wins * 3) + (goals * 0.4) - (conceded * 0.2)
+    return score, goals
+
+
+# 🎯 تحليل المباراة
+def analyze(team1_name, team2_name, id1, id2):
+    t1 = last_matches(id1)
+    t2 = last_matches(id2)
+
+    if not t1["response"] or not t2["response"]:
+        return "❌ لا توجد بيانات كافية"
+
+    r1, g1 = rating(t1)
+    r2, g2 = rating(t2)
+
+    text = f"📊 تحليل المباراة\n{team1_name} vs {team2_name}\n\n"
+
+    # 🏆 الفائز
+    if r1 > r2:
+        text += f"🏆 الأقرب للفوز: {team1_name}\n"
+    elif r2 > r1:
+        text += f"🏆 الأقرب للفوز: {team2_name}\n"
+    else:
+        text += "🤝 مباراة متوازنة\n"
+
+    # ⚽ الأهداف
+    avg = (g1 + g2) / 10
+    if avg > 2.5:
+        text += "🔥 Over 2.5 Goals\n"
+    else:
+        text += "⚽ Under 2.5 Goals\n"
+
+    # 🎯 BTTS
+    if g1 > 6 and g2 > 6:
+        text += "🎯 BTTS YES\n"
+
+    # 📈 نسبة الثقة
+    confidence = min(95, max(55, int((r1 + r2) * 5)))
+    text += f"\n📈 Confidence: {confidence}%"
+
+    # ⚠️ صعوبة المباراة
+    diff = abs(r1 - r2)
+
+    if diff < 5:
+        text += "\n🟡 Difficulty: Medium"
+    elif diff < 10:
+        text += "\n🔴 Difficulty: Hard"
+    else:
+        text += "\n🔵 Difficulty: Easy"
+
+    return text
+
+
+# ▶️ start
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "⚽ أرسل أي مباراة بالعربية أو الإنجليزية\n"
+        "مثال:\nريال مدريد ضد برشلونة\nPSG vs Milan"
+    )
+
+
+# 📅 مباريات اليوم
+def today_matches():
+    url = "https://v3.football.api-sports.io/fixtures?date=2026-05-12"
+    res = requests.get(url, headers=headers).json()
+
+    text = "📅 مباريات اليوم:\n\n"
+
+    count = 0
+    for m in res["response"]:
+        home = m["teams"]["home"]["name"]
+        away = m["teams"]["away"]["name"]
+
+        text += f"⚽ {home} vs {away}\n"
+        count += 1
+
+        if count == 5:
+            break
+
+    return text
+
+
+async def today(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(today_matches())
+
+
+# 📩 تحليل الرسائل
+async def handle(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = update.message.text
+
+    if "ضد" in text:
+        t1, t2 = text.split("ضد")
+    elif "vs" in text.lower():
+        t1, t2 = text.split("vs")
+    else:
+        await update.message.reply_text("اكتب: فريق ضد فريق")
+        return
+
+    name1, id1 = search_team(t1.strip())
+    name2, id2 = search_team(t2.strip())
+
+    if not id1 or not id2:
+        await update.message.reply_text("❌ لم أجد أحد الفرق")
+        return
+
+    result = analyze(name1, name2, id1, id2)
+    await update.message.reply_text(result)
+
+
+# 🚀 تشغيل
+app = Application.builder().token(TOKEN).build()
+
+app.add_handler(CommandHandler("start", start))
+app.add_handler(CommandHandler("today", today))
+app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle))
+
+print("PRO MAX BOT RUNNING...")
